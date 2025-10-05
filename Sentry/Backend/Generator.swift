@@ -169,24 +169,28 @@ public func synthesizeRecords(for coords: [Coord], options: SyntheticOptions = S
 
 public func synthesizeRecordsAsync(for coords: [Coord], options: SyntheticOptions = SyntheticOptions()) async -> [NDVILSTRecord] {
 	if coords.isEmpty { return [] }
-	var out: [NDVILSTRecord] = []
-	out.reserveCapacity(coords.count)
 
 	let batchSize = 200
+	let slices = stride(from: 0, to: coords.count, by: batchSize).enumerated().map { index, start -> (Int, [Coord]) in
+		let end = min(start + batchSize, coords.count)
+		return (index, Array(coords[start ..< end]))
+	}
 
-	for i in stride(from: 0, to: coords.count, by: batchSize) {
-		let endIndex = min(i + batchSize, coords.count)
-		let batch = Array(coords[i ..< endIndex])
+	var partial = Array(repeating: [NDVILSTRecord](), count: slices.count)
 
-		let batchResults = synthesizeRecords(for: batch, options: options)
-		out.append(contentsOf: batchResults)
+	await withTaskGroup(of: (Int, [NDVILSTRecord]).self) { group in
+		for (index, batch) in slices {
+			group.addTask {
+				(index, synthesizeRecords(for: batch, options: options))
+			}
+		}
 
-		if i % (batchSize * 2) == 0 {
-			await Task.yield()
+		for await (index, chunk) in group {
+			partial[index] = chunk
 		}
 	}
 
-	return out
+	return partial.flatMap { $0 }
 }
 
 public enum FirePredictionError: Error {
@@ -194,25 +198,72 @@ public enum FirePredictionError: Error {
 	case modelFailed(Error)
 }
 
-public func predictFireProbabilitiesAsync(for records: [NDVILSTRecord]) async -> [Double] {
-	var results: [Double] = []
-	results.reserveCapacity(records.count)
+public func predictFireProbability(for record: NDVILSTRecord) throws -> Double {
+	if let modelURL = Bundle.main.url(forResource: "wildifre_predicter", withExtension: "mlmodelc") {
+		do {
+			let model = try MLModel(contentsOf: modelURL)
+			let provider = try MLDictionaryFeatureProvider(dictionary: [
+				"NDVI": NSNumber(value: record.ndvi),
+				"LST": NSNumber(value: record.lstC),
+				"BURNED_AREA": NSNumber(value: record.burnedProb),
+			])
+			let output = try model.prediction(from: provider)
 
-	let batchSize = 500
+			if let value = output.featureValue(for: "CLASSProbability")?.doubleValue { return value }
+			if let value = output.featureValue(for: "classProbability")?.doubleValue { return value }
+			if let value = output.featureValue(for: "probability")?.doubleValue { return value }
 
-	for i in stride(from: 0, to: records.count, by: batchSize) {
-		let endIndex = min(i + batchSize, records.count)
-		let batch = records[i ..< endIndex]
-
-		let batchResults = batch.map { predictFireProbabilitySafe(for: $0) }
-		results.append(contentsOf: batchResults)
-
-		if i % (batchSize * 2) == 0 {
-			await Task.yield()
+			var fallback: Double?
+			for name in output.featureNames {
+				if let v = output.featureValue(for: name)?.doubleValue, fallback == nil || v > fallback! {
+					fallback = v
+				}
+			}
+			if let fallback { return fallback }
+		} catch {
+			throw FirePredictionError.modelFailed(error)
 		}
 	}
 
-	return results
+	let ndviFactor = clamp((0.5 - record.ndvi) / 0.5, min: 0.0, max: 1.0)
+	let lstFactor = clamp((record.lstC - 25.0) / 30.0, min: 0.0, max: 1.0)
+	return clamp(0.5 * record.burnedProb + 0.35 * ndviFactor + 0.15 * lstFactor, min: 0.0, max: 1.0)
+}
+
+public func predictFireProbabilitySafe(for record: NDVILSTRecord) -> Double {
+	do {
+		return try predictFireProbability(for: record)
+	} catch {
+		let ndviFactor = clamp((0.5 - record.ndvi) / 0.5, min: 0.0, max: 1.0)
+		let lstFactor = clamp((record.lstC - 25.0) / 30.0, min: 0.0, max: 1.0)
+		return clamp(0.5 * record.burnedProb + 0.35 * ndviFactor + 0.15 * lstFactor, min: 0.0, max: 1.0)
+	}
+}
+
+public func predictFireProbabilitiesAsync(for records: [NDVILSTRecord]) async -> [Double] {
+	if records.isEmpty { return [] }
+
+	let batchSize = 500
+	let slices = stride(from: 0, to: records.count, by: batchSize).enumerated().map { index, start -> (Int, ArraySlice<NDVILSTRecord>) in
+		let end = min(start + batchSize, records.count)
+		return (index, records[start ..< end])
+	}
+
+	var partial = Array(repeating: [Double](), count: slices.count)
+
+	await withTaskGroup(of: (Int, [Double]).self) { group in
+		for (index, batch) in slices {
+			group.addTask {
+				(index, batch.map { predictFireProbabilitySafe(for: $0) })
+			}
+		}
+
+		for await (index, chunk) in group {
+			partial[index] = chunk
+		}
+	}
+
+	return partial.flatMap { $0 }
 }
 
 public func tilePolygonCoordinates(center: CLLocationCoordinate2D, spacingMeters: Double) -> [CLLocationCoordinate2D] {

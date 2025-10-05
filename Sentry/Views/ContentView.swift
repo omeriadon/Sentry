@@ -115,7 +115,7 @@ struct ContentView: View {
 		)
 	}
 
-	@State var firePrediction: String = "Unknown"
+	@State var firePrediction = ""
 
 	@State private var dataGenerator = DataGenerationActor()
 	@State private var generationTask: Task<Void, Never>? = nil
@@ -123,6 +123,7 @@ struct ContentView: View {
 
 	@State private var estimatedCellCount = 0
 	private let maxAllowedCells = 500
+	private let maxRenderableRecords = 200
 
 	var body: some View {
 		Group {
@@ -166,14 +167,17 @@ struct ContentView: View {
 			) {
 				UserAnnotation()
 
-				ForEach(records, id: \.coordinate) { rec in
+				ForEach(records.prefix(maxRenderableRecords), id: \.coordinate) { rec in
+					let normalizedNDVI = max(0.0, min(1.0, (rec.ndvi + 1.0) * 0.5))
+					let hue = min(1.0, 0.33 * normalizedNDVI)
+
 					let center = CLLocationCoordinate2D(latitude: rec.coordinate.lat, longitude: rec.coordinate.lon)
 					let polygonCoords = tilePolygonCoordinates(center: center, spacingMeters: spacingMeters)
 
 					MapPolygon(coordinates: polygonCoords)
-						.foregroundStyle(Color(hue: 0.33 * Double((rec.ndvi + 1.0) / 2.0), saturation: 0.8, brightness: 0.9).opacity(0.6))
+						.foregroundStyle(Color(hue: hue, saturation: 0.8, brightness: 0.9).opacity(0.6))
 
-					if records.count <= 200 {
+					if records.count <= 100 {
 						Annotation("", coordinate: center) {
 							Text(String(format: "%.2f", rec.ndvi))
 								.font(.caption2)
@@ -335,9 +339,16 @@ struct ContentView: View {
 					Section("Sample Data") {
 						VStack(alignment: .leading, spacing: 6) {
 							ForEach(Array(records.prefix(4)), id: \.coordinate) { r in
-								Text(String(format: "NDVI %.2f  LST %.1f°C", r.ndvi, r.lstC))
-									.font(.caption2)
-									.monospacedDigit()
+								Text(
+									String(
+										format: "NDVI %.3f          LST %.2f°C          BURNED AREA %.1f",
+										r.ndvi,
+										r.lstC,
+										r.burnedProb
+									)
+								)
+								.font(.caption2)
+								.monospacedDigit()
 							}
 						}
 						.padding(.vertical, 4)
@@ -525,7 +536,7 @@ struct ContentView: View {
 		opts.date = date
 
 		if let c = normalizedCorners {
-			return await synthesizeRecordsFromBBoxAsync(
+			let raw = await synthesizeRecordsFromBBoxAsync(
 				minLat: c.bottomRight.latitude,
 				maxLat: c.topLeft.latitude,
 				minLon: c.topLeft.longitude,
@@ -533,8 +544,9 @@ struct ContentView: View {
 				spacingMeters: spacingMeters,
 				options: opts
 			)
+			return Array(raw.prefix(maxAllowedCells))
 		} else {
-			return await synthesizeRecordsFromBBoxAsync(
+			let raw = await synthesizeRecordsFromBBoxAsync(
 				minLat: 37.33,
 				maxLat: 37.34,
 				minLon: -122.04,
@@ -542,6 +554,7 @@ struct ContentView: View {
 				spacingMeters: spacingMeters,
 				options: opts
 			)
+			return Array(raw.prefix(maxAllowedCells))
 		}
 	}
 
