@@ -173,7 +173,6 @@ struct ContentView: View {
 					MapPolygon(coordinates: polygonCoords)
 						.foregroundStyle(Color(hue: 0.33 * Double((rec.ndvi + 1.0) / 2.0), saturation: 0.8, brightness: 0.9).opacity(0.6))
 
-					// Only show annotations for small datasets to improve performance
 					if records.count <= 200 {
 						Annotation("", coordinate: center) {
 							Text(String(format: "%.2f", rec.ndvi))
@@ -187,7 +186,6 @@ struct ContentView: View {
 					}
 				}
 
-				// Draw selection rectangle when corners are defined and no records are displayed
 				if let corners = normalizedCorners, records.isEmpty {
 					let path: [CLLocationCoordinate2D] = [
 						corners.topLeft,
@@ -200,7 +198,6 @@ struct ContentView: View {
 						.foregroundStyle(.orange.opacity(0.2))
 				}
 
-				// Show corner annotations for selected rectangle
 				if let topLeft = selectedCorners.topLeft {
 					Annotation("Top Left", coordinate: topLeft) {
 						Image(systemName: "mappin.circle.fill")
@@ -224,7 +221,6 @@ struct ContentView: View {
 						selectedCorners.topLeft = coordinate
 					} else if selectedCorners.bottomRight == nil {
 						selectedCorners.bottomRight = coordinate
-						// Calculate estimated cells after both corners are selected
 						estimatedCellCount = estimateCellCount()
 					} else {
 						selectedCorners = (coordinate, nil)
@@ -379,7 +375,7 @@ struct ContentView: View {
 		let latDiff = abs(corners.topLeft.latitude - corners.bottomRight.latitude)
 		let lonDiff = abs(corners.topLeft.longitude - corners.bottomRight.longitude)
 
-		let heightMeters = latDiff * 111_320 // 1 degree ≈ 111.32 km
+		let heightMeters = latDiff * 111_320
 		let widthMeters = lonDiff * 111_320 * cos((corners.topLeft.latitude + corners.bottomRight.latitude) / 2 * .pi / 180.0)
 
 		let cellsHeight = Int(ceil(heightMeters / spacingMeters))
@@ -468,8 +464,7 @@ struct ContentView: View {
 		generationProgress = 0.0
 
 		generationTask = Task(priority: .userInitiated) {
-			// First show loading UI before starting heavy computation
-			try? await Task.sleep(nanoseconds: 100_000_000) // 0.1s to ensure UI updates
+			try? await Task.sleep(nanoseconds: 100_000_000)
 
 			let generatedRecords = await dataGenerator.generateRecords(
 				coordinates: limitedCoords,
