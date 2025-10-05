@@ -236,12 +236,12 @@ struct ContentView: View {
 		.navigationTitle("")
 		.mapControlVisibility(.visible)
 		.mapStyle(
-			//			.hybrid(
-//				elevation: .realistic,
-//				pointsOfInterest: .including([]),
-//				showsTraffic: false
-//			)
-			.standard
+						.hybrid(
+				elevation: .realistic,
+				pointsOfInterest: .all,
+				showsTraffic: false
+			)
+
 		)
 		.mapControls {
 			Spacer()
